@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// TEMPORARY DEBUG (branch debug/time-reply-latency): times one server/time from its stamp to the
-// kernel's acceptance of its bytes. Not for merging.
+// TEMPORARY DEBUG (branches debug/time-reply-latency, debug/time-sync-tai): times one server/time
+// from its stamp to the kernel's acceptance of its bytes, and logs each exchange for the TAI
+// time-sync test. Not for merging.
 
 #pragma once
 
@@ -21,6 +22,13 @@
 #include <cstdint>
 
 namespace sendspin::server {
+
+/// @brief Where a reported send time came from: the NIC, the driver (kernel software stamp), the
+/// qdisc (scheduler stamp), or the application's clock when send() returned
+enum class TxStampKind : uint8_t { NONE, HW, SW, SCHED, APP };
+
+/// @brief The log's name for kind: hw, sw, sched, app or none
+const char* to_string(TxStampKind kind);
 
 /// @brief Instants (now_us()) along one server/time's way out
 struct TimeReplyTrace {
@@ -46,17 +54,34 @@ struct TimeReplyTrace {
     int64_t rx_hw_us{0};       // NIC receive stamp
     bool rx_buffered{false};   // the request came out of Beast's buffer with no read of its own
     bool key_mismatch{false};  // a send stamp's byte key was not the reply's last byte
+    // The exchange, for the [tsync] line
+    int64_t client_transmitted{0};             // the request's client_transmitted, its id
+    bool asked_interleaved{false};             // the request asked for interleaved mode
+    bool carried_previous{false};              // the reply carried "previous"
+    int64_t prev_client_transmitted{0};        // previous.client_transmitted
+    int64_t prev_server_transmitted{0};        // previous.server_transmitted (the T3 on the wire)
+    TxStampKind prev_kind{TxStampKind::NONE};  // where that T3 came from
 };
 
-/// @brief A CLOCK_REALTIME instant (a kernel stamp) on now_us()'s clock
-int64_t debug_realtime_to_now_us(int64_t realtime_ns);
+/// @brief A send time and where it came from
+struct BestTx {
+    int64_t us{0};
+    TxStampKind kind{TxStampKind::NONE};
+};
 
 /// @brief The send time the next interleaved reply reports: software, else sched, else
 /// issued_us; hardware first with SENDSPIN_DEBUG_PROTOCOL_HW=1
-int64_t debug_best_tx_us(const TimeReplyTrace& trace);
+BestTx debug_best_tx(const TimeReplyTrace& trace);
 
-/// @brief Accumulates a trace and prints a summary to stderr every SENDSPIN_DEBUG_TIME_EVERY
-/// replies (default 200); SENDSPIN_DEBUG_TIME_EACH=1 also prints each one
+/// @brief Counts audio chunk bytes taken for sending, for the summary's throughput
+void debug_note_audio(size_t audio_bytes, size_t message_bytes);
+
+/// @brief Notes one connection's SO_TIMESTAMPING setup, for the summary
+void debug_note_timestamping(int flags, bool id_tcp, bool tx_swhw);
+
+/// @brief Logs one `[tsync] exchange` line, accumulates a trace, prints the segment table to stderr
+/// every SENDSPIN_DEBUG_TIME_EVERY replies (default 200; SENDSPIN_DEBUG_TIME_EACH=1 also prints
+/// each one) and a `[tsync] summary` line every 10 s
 void debug_time_reply_record(const TimeReplyTrace& trace);
 
 }  // namespace sendspin::server

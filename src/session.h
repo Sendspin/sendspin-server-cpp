@@ -216,9 +216,10 @@ public:
     /// calls queue_state_marker()
     /// TEMPORARY DEBUG: when the server/time stamped at stamp_us actually left, for interleaved
     /// mode's next reply
-    void on_time_reply_sent(int64_t stamp_us, int64_t sent_us) {
+    void on_time_reply_sent(int64_t stamp_us, int64_t sent_us, TxStampKind kind) {
         if (this->last_time_reply_ && this->last_time_reply_->stamp_us == stamp_us) {
             this->last_time_reply_->sent_us = sent_us;
+            this->last_time_reply_->kind = kind;
         }
     }
 
@@ -509,6 +510,7 @@ private:
         int64_t client_transmitted{0};
         int64_t stamp_us{0};
         int64_t sent_us{0};  // 0 until the transport reports it
+        TxStampKind kind{TxStampKind::NONE};
     };
     std::optional<LastTimeReply> last_time_reply_;
     bool available_{false};

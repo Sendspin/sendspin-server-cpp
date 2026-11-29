@@ -143,8 +143,10 @@ public:
     /// @brief Every message of the write is fully handed to the kernel
     virtual void on_write_done() = 0;
 
-    /// TEMPORARY DEBUG: the server/time stamped at stamp_us left at sent_us (now_us())
-    virtual void on_time_reply_sent(int64_t /*stamp_us*/, int64_t /*sent_us*/) {}
+    /// TEMPORARY DEBUG: the server/time stamped at stamp_us left at sent_us (now_us()), as kind
+    /// says
+    virtual void on_time_reply_sent(int64_t /*stamp_us*/, int64_t /*sent_us*/,
+                                    TxStampKind /*kind*/) {}
 
     /// @brief The connection failed or the peer closed it. The last event; close() reports none.
     virtual void on_closed(CloseReason reason) = 0;

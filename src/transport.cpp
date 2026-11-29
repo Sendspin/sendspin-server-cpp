@@ -640,9 +640,9 @@ public:
     std::optional<TimeReplyTrace> debug_trace_;
 
     // TEMPORARY DEBUG
-    void deliver_time_reply_sent(int64_t stamp_us, int64_t sent_us) {
+    void deliver_time_reply_sent(int64_t stamp_us, int64_t sent_us, TxStampKind kind) {
         if (!this->closed_ && this->handler_ != nullptr) {
-            this->handler_->on_time_reply_sent(stamp_us, sent_us);
+            this->handler_->on_time_reply_sent(stamp_us, sent_us, kind);
         }
     }
 
@@ -798,19 +798,18 @@ public:
             if (this->debug_ts_flags_ == 0) {
                 std::fprintf(stderr, "[time-reply] SO_TIMESTAMPING failed: %d\n", errno);
             }
-            const int first_errno = 0;
             const bool id_tcp = (this->debug_ts_flags_ & TS_OPT_ID_TCP) != 0;
+            const bool tx_swhw = (this->debug_ts_flags_ & TS_OPT_TX_SWHW) != 0;
             this->debug_key_base_ =
                 static_cast<int64_t>(this->ws_.next_layer().written) - (id_tcp ? 0 : outq);
-            static int shown = 0;
-            if (shown++ < 3) {
-                std::fprintf(stderr,
-                             "[time-reply] SO_TIMESTAMPING flags 0x%x (OPT_ID_TCP %s, "
-                             "OPT_TX_SWHW %s)\n",
-                             this->debug_ts_flags_, id_tcp ? "on" : "off",
-                             (this->debug_ts_flags_ & TS_OPT_TX_SWHW) != 0 ? "on" : "off");
-                (void)first_errno;
-            }
+            debug_note_timestamping(this->debug_ts_flags_, id_tcp, tx_swhw);
+            // Every connection: the test has one, and a reconnect is worth seeing
+            std::fprintf(stderr,
+                         "[tsync] timestamping fd=%d flags=0x%x ok=%d opt_id_tcp=%d "
+                         "opt_tx_swhw=%d key_base=%lld outq=%d\n",
+                         fd, this->debug_ts_flags_, this->debug_ts_flags_ != 0 ? 1 : 0,
+                         id_tcp ? 1 : 0, tx_swhw ? 1 : 0,
+                         static_cast<long long>(this->debug_key_base_), outq);
         }
 #endif
         if (!this->closed_) {
@@ -920,7 +919,7 @@ private:
                 if (stream.rx_sw_ns != 0 && stream.rx_hw_ns != 0) {
                     this->debug_note_phc_offset(stream.rx_sw_ns - stream.rx_hw_ns);
                 }
-                rx.sw_us = stream.rx_sw_ns != 0 ? debug_realtime_to_now_us(stream.rx_sw_ns) : 0;
+                rx.sw_us = stream.rx_sw_ns != 0 ? realtime_ns_to_now_us(stream.rx_sw_ns) : 0;
                 rx.hw_us = this->debug_hw_to_now_us(stream.rx_hw_ns);
             }
             this->debug_rx_reads_ = stream.reads;
@@ -1246,10 +1245,10 @@ private:
             }
             TimeReplyTrace& t = (*slot)->t;
             if (err->ee_info == SCM_TSTAMP_SCHED && ts_ns(ts.ts[0]) != 0) {
-                t.sched_us = debug_realtime_to_now_us(ts_ns(ts.ts[0]));
+                t.sched_us = realtime_ns_to_now_us(ts_ns(ts.ts[0]));
             } else if (err->ee_info == SCM_TSTAMP_SND) {
                 if (ts_ns(ts.ts[0]) != 0) {
-                    t.sw_tx_us = debug_realtime_to_now_us(ts_ns(ts.ts[0]));
+                    t.sw_tx_us = realtime_ns_to_now_us(ts_ns(ts.ts[0]));
                 }
                 if (ts_ns(ts.ts[2]) != 0) {
                     t.hw_tx_us = this->debug_hw_to_now_us(ts_ns(ts.ts[2]));
@@ -1262,8 +1261,8 @@ private:
     void debug_post_sent(DebugPending& p) {
         p.posted = true;
         asio::post(this->service_.core_io(),
-                   [core = this->core_, stamp = p.t.stamp_us, sent = debug_best_tx_us(p.t)] {
-                       core->deliver_time_reply_sent(stamp, sent);
+                   [core = this->core_, stamp = p.t.stamp_us, sent = debug_best_tx(p.t)] {
+                       core->deliver_time_reply_sent(stamp, sent.us, sent.kind);
                    });
     }
 
@@ -1285,7 +1284,7 @@ private:
         }
         static const bool synced = debug_env("SENDSPIN_DEBUG_HW_SYNCED");
         if (synced) {
-            return debug_realtime_to_now_us(hw_ns);
+            return realtime_ns_to_now_us(hw_ns);
         }
         if (this->debug_phc_count_ == 0) {
             return 0;
@@ -1293,7 +1292,7 @@ private:
         const int64_t offset = *std::min_element(
             this->debug_phc_diffs_.begin(),
             this->debug_phc_diffs_.begin() + static_cast<std::ptrdiff_t>(this->debug_phc_count_));
-        return debug_realtime_to_now_us(hw_ns + offset);
+        return realtime_ns_to_now_us(hw_ns + offset);
     }
 #endif
 

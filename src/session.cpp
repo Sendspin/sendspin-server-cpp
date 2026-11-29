@@ -876,10 +876,12 @@ std::optional<OutboundMessage> Session::take_message() {
             case sched::Choice::TIME: {
                 const ClientTime request = this->queues_.take_time();
                 std::optional<PreviousTimeReply> previous;
+                TxStampKind previous_kind = TxStampKind::NONE;
                 if (request.interleaved && this->last_time_reply_ &&
                     this->last_time_reply_->sent_us != 0) {
                     previous = PreviousTimeReply{this->last_time_reply_->client_transmitted,
                                                  this->last_time_reply_->sent_us};
+                    previous_kind = this->last_time_reply_->kind;
                 }
                 stamp_us = ::sendspin::server::now_us();
                 message = json_plaintext(build_server_time(request, stamp_us, previous));
@@ -890,6 +892,14 @@ std::optional<OutboundMessage> Session::take_message() {
                 }
                 debug_trace.stamp_us = stamp_us;
                 debug_trace.request_rx_us = request.rx_us;
+                debug_trace.client_transmitted = request.client_transmitted;
+                debug_trace.asked_interleaved = request.interleaved;
+                if (previous) {
+                    debug_trace.carried_previous = true;
+                    debug_trace.prev_client_transmitted = previous->client_transmitted;
+                    debug_trace.prev_server_transmitted = previous->server_transmitted;
+                    debug_trace.prev_kind = previous_kind;
+                }
                 debug_trace.built_us = ::sendspin::server::now_us();
                 time_reply = true;
                 taken = true;
@@ -989,6 +999,9 @@ std::optional<OutboundMessage> Session::take_message() {
     debug_trace.encrypted_us = ::sendspin::server::now_us();
     if (this->trace_ != nullptr) {
         this->trace_->on_outbound(message.kind, traced, stamp_us, audio_bytes);
+    }
+    if (audio_bytes != 0) {
+        debug_note_audio(audio_bytes, message.bytes.size());
     }
     return OutboundMessage{message.kind, std::move(message.bytes), time_reply, debug_trace};
 }

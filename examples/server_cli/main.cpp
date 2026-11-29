@@ -34,6 +34,11 @@
 #include <sendspin/server/discovery.h>
 #include <sendspin/server/server.h>
 
+// TEMPORARY DEBUG: the library's src/clock.h, which is not a public header
+namespace sendspin::server {
+bool check_server_clock();
+}  // namespace sendspin::server
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -1541,6 +1546,9 @@ void print_help(Console& console) {
 void print_usage(const char* program) {
     std::printf("usage: %s [options] <state-directory> [server-name]\n", program);
     sendspin::server::examples::print_web_usage();
+    std::printf("  --time-test        TEMPORARY DEBUG: the TAI time-sync test: --approve-all,\n"
+                "                     --one-group and a looped 48 kHz tone from the first\n"
+                "                     player's connection (DEBUG_TIME_REPLY.md)\n");
     std::printf("  --approve-all      approve every client without a record of the operator's\n"
                 "                     decision, so each that enables unpaired access joins the\n"
                 "                     server's group and plays what `play` writes\n"
@@ -1750,6 +1758,72 @@ void print_groups(const SendspinServer& server, GroupId selected, Console& conso
 
 /// @brief A request to stop server_cli, from a signal: wakes the command reader through a pipe and
 /// the waits on it through a condition variable
+// TEMPORARY DEBUG (branch debug/time-sync-tai): --time-test, the TAI time-sync test build
+namespace time_test {
+
+constexpr uint32_t RATE = 48000;
+constexpr uint16_t CHANNELS = 2;
+constexpr uint16_t BITS = 16;
+constexpr uint32_t SECONDS = 30;
+// Whole cycles in SECONDS, so the loop joins without a click
+constexpr double LEFT_HZ = 440.0;
+constexpr double RIGHT_HZ = 660.0;
+constexpr double AMPLITUDE = 8000.0;  // about -12 dBFS
+
+/// Writes the test tone as a 16-bit stereo 48 kHz WAV file; whether it was written
+bool write_tone(const std::string& path) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        return false;
+    }
+    const uint32_t frames = RATE * SECONDS;
+    const uint32_t data_bytes = frames * CHANNELS * (BITS / 8);
+    const auto u32 = [&](uint32_t v) {
+        for (int i = 0; i < 4; ++i) {
+            out.put(static_cast<char>((v >> (8 * i)) & 0xFF));
+        }
+    };
+    const auto u16 = [&](uint16_t v) {
+        out.put(static_cast<char>(v & 0xFF));
+        out.put(static_cast<char>(v >> 8));
+    };
+    out.write("RIFF", 4);
+    u32(36 + data_bytes);
+    out.write("WAVEfmt ", 8);
+    u32(16);
+    u16(1);
+    u16(CHANNELS);
+    u32(RATE);
+    u32(RATE * CHANNELS * (BITS / 8));
+    u16(CHANNELS * (BITS / 8));
+    u16(BITS);
+    out.write("data", 4);
+    u32(data_bytes);
+    constexpr double TWO_PI = 6.283185307179586;
+    for (uint32_t i = 0; i < frames; ++i) {
+        const double t = static_cast<double>(i) / RATE;
+        u16(static_cast<uint16_t>(
+            static_cast<int16_t>(AMPLITUDE * std::sin(TWO_PI * LEFT_HZ * t))));
+        u16(static_cast<uint16_t>(
+            static_cast<int16_t>(AMPLITUDE * std::sin(TWO_PI * RIGHT_HZ * t))));
+    }
+    return static_cast<bool>(out);
+}
+
+/// Connected clients with the player role
+size_t connected_players(const SendspinServer& server) {
+    size_t players = 0;
+    for (const ClientInfo& client : server.clients()) {
+        const bool player =
+            std::any_of(client.roles.begin(), client.roles.end(),
+                        [](const std::string& role) { return role.starts_with("player@"); });
+        players += (client.connected && player) ? 1 : 0;
+    }
+    return players;
+}
+
+}  // namespace time_test
+
 class StopRequest {
 public:
     StopRequest() {
@@ -1780,6 +1854,12 @@ public:
             // A full pipe already wakes the reader
             [[maybe_unused]] const ssize_t written = ::write(this->pipe_[1], &byte, 1);
         }
+    }
+
+    /// TEMPORARY DEBUG: waits up to timeout for request(); whether it was called
+    bool wait_for(std::chrono::milliseconds timeout) {
+        std::unique_lock<std::mutex> lock(this->mutex_);
+        return this->changed_.wait_for(lock, timeout, [this] { return this->requested_; });
     }
 
     /// Waits with no timeout for request()
@@ -1992,6 +2072,7 @@ private:
 
 int run(int argc, char** argv) {
     bool approve_all = false;
+    bool time_test_mode = false;  // TEMPORARY DEBUG
     bool scan_qr = false;
     bool opus = false;
     bool advertise = true;
@@ -2015,7 +2096,10 @@ int run(int argc, char** argv) {
             return 0;
         }
         constexpr long MAX_PORT = 65535;
-        if (arg == "--approve-all") {
+        if (arg == "--time-test") {
+            // TEMPORARY DEBUG: the TAI time-sync test (DEBUG_TIME_REPLY.md)
+            time_test_mode = true;
+        } else if (arg == "--approve-all") {
             approve_all = true;
         } else if (arg == "--qr") {
             scan_qr = true;
@@ -2079,6 +2163,30 @@ int run(int argc, char** argv) {
         } else {
             positional.emplace_back(arg);
         }
+    }
+    // TEMPORARY DEBUG: the server clock must be TAI before anything is stamped
+    if (!sendspin::server::check_server_clock()) {
+        return 1;
+    }
+    std::string time_test_tone;
+    if (time_test_mode) {
+        if (play_file || stdin_format) {
+            std::fprintf(stderr, "--time-test plays its own tone: no --play or --stdin\n");
+            return 2;
+        }
+        approve_all = true;
+        one_group = true;
+        loop = true;
+        time_test_tone = "/tmp/sendspin-time-test-tone.wav";
+        if (!time_test::write_tone(time_test_tone)) {
+            std::fprintf(stderr, "cannot write %s\n", time_test_tone.c_str());
+            return 1;
+        }
+        std::fprintf(stderr,
+                     "[tsync] audio source=tone path=%s rate=%u channels=%u bits=%u "
+                     "left_hz=%.0f right_hz=%.0f seconds=%u loop=1 input=buffered\n",
+                     time_test_tone.c_str(), time_test::RATE, time_test::CHANNELS, time_test::BITS,
+                     time_test::LEFT_HZ, time_test::RIGHT_HZ, time_test::SECONDS);
     }
     // --play and --stdin would both play to the server's group from the start
     if (positional.empty() || positional.size() > 2 || (play_file && stdin_format)) {
@@ -2247,6 +2355,21 @@ int run(int argc, char** argv) {
     }
     if (play_file && !playback.play(selected, *play_file)) {
         return fail();
+    }
+    if (time_test_mode) {
+        // TEMPORARY DEBUG: the tone starts once the first player is connected, gathered into the
+        // server's group by --one-group; until then, and on a signal, nothing else runs
+        console.print("time test: waiting for a player to connect");
+        while (!stop.wait_for(std::chrono::milliseconds(50))) {
+            if (time_test::connected_players(server) > 0) {
+                std::fprintf(stderr, "[tsync] audio start players=%zu\n",
+                             time_test::connected_players(server));
+                if (!playback.play(selected, time_test_tone)) {
+                    return fail();
+                }
+                break;
+            }
+        }
     }
     if (live && !playback.live(selected) && !interactive) {
         const std::lock_guard<std::mutex> lock(live_mutex);
