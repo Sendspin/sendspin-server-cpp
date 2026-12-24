@@ -350,6 +350,31 @@ TEST_F(HostViewTest, AnswersAShortWriteWhenACellFits) {
     EXPECT_EQ(this->recorder.count("writable 1 2"), 1U);
 }
 
+// A write-ahead past the staging ring is cut to the ring's room less the history kept behind the
+// playhead, so the input keeps a ready time while the ring holds what has not played, rather than
+// filling the ring and waiting on a release that no write prompts
+TEST_F(HostViewTest, LeavesTheStagingRingRoomPastTheWriteAhead) {
+    constexpr int64_t room_us =
+        sendspin::server::STAGING_RING_US - sendspin::server::profile::STAGING_HISTORY_US;
+    constexpr auto room = static_cast<uint64_t>(room_us * RATE / 1000000);
+    HostView& view = this->make({LEAD_US, 0, 2 * sendspin::server::STAGING_RING_US});
+    const WriteResult result = this->write(2 * room);
+    EXPECT_EQ(result.frames, room);
+    EXPECT_EQ(result.state, InputState::FULL);
+    EXPECT_NE(view.poll_writable(now_us()), sendspin::server::sched::NEVER);
+}
+
+// A switch to a format of fewer bytes a second keeps the room of the one still staged, so the input
+// keeps a ready time across it
+TEST_F(HostViewTest, LeavesTheStagingRingRoomAcrossAFormatChange) {
+    HostView& view = this->make({LEAD_US, 0, 2 * sendspin::server::STAGING_RING_US});
+    constexpr auto ring = static_cast<uint64_t>(sendspin::server::STAGING_RING_US * RATE / 1000000);
+    EXPECT_EQ(this->write(ring).state, InputState::FULL);
+    ASSERT_TRUE(view.set_format({RATE, 1, SampleFormat::S16}));
+    EXPECT_EQ(this->write(2 * ring).state, InputState::FULL);
+    EXPECT_NE(view.poll_writable(now_us()), sendspin::server::sched::NEVER);
+}
+
 // Completion delivered for the draining epoch ends the run with PLAYED; a flush first leaves
 // nothing for it, and closing the input resolves a pending drain as STOPPED
 TEST_F(HostViewTest, ResolvesEachDrainOnceWhoeverComesFirst) {

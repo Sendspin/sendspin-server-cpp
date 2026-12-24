@@ -286,4 +286,55 @@ TEST(SchedAdmission, FlushAndPauseAdmitWFromP0) {
     }
 }
 
+// A player asking for 3 s puts the group lead past the staging ring's lead allowance: with the
+// full W, `G + W` passes the ring, which then bounds the input and frees only as core releases
+// what played, while the input waits for nothing to write. `G + W` is cut to the staging room, so
+// the horizon bounds it and readiness keeps a time.
+TEST(SchedAdmission, LeadPastTheStagingAllowanceCutsW) {
+    // 48 kHz, G 3010 ms, W 10 s, a 12 s ring; T0 3010 from position 0. At 4 s core has released
+    // the ring up to the playhead, 47,520
+    const Anchor anchor = sched::make_anchor(3010 * MS, 0, 48000, 2);
+    AdmissionInput in = buffered(RunState::PLAYING, 0);
+    in.head_rate = 48000;
+    in.group_lead_us = 3010 * MS;
+    in.write_ahead_us = 10000 * MS;
+    in.ring_limit = 576000;
+    AdmissionInput full = in;
+    full.head = 576000;
+    AdmissionInput cut = in;
+    cut.staging_room_us = 11750 * MS;
+    AdmissionInput cut_new_run = cut;
+    cut_new_run.run = RunState::NONE;
+    AdmissionInput released = cut;
+    released.retain_from = 47520;
+    released.ring_limit = 47520 + 576000;
+    AdmissionInput at_horizon = released;
+    at_horizon.head = 611520;
+
+    // Control: with the full W the ring caps the input before the run starts, and readiness waits
+    // for an event that no write prompts
+    EXPECT_EQ(sched::admission_limit(in, anchor, 2000 * MS), 576000U);
+    EXPECT_EQ(sched::readiness_time(full, anchor, R_MIN, 2000 * MS), NEVER);
+    // The first write admits W from p0, and before the run starts the room from p0, 11,750 ms
+    EXPECT_EQ(sched::admission_limit(cut_new_run, anchor, 0), 480000U);
+    EXPECT_EQ(sched::admission_limit(cut, anchor, 2000 * MS), 564000U);
+    // Playing, the room from now: 15,750 ms, 12,740 ms of input, within the ring
+    EXPECT_EQ(sched::admission_limit(released, anchor, 4000 * MS), 611520U);
+    // At the horizon, the next 882 samples (18,375 us at 48 kHz) are admitted that much later
+    EXPECT_EQ(sched::readiness_time(at_horizon, anchor, R_MIN, 4000 * MS), 4018375);
+    EXPECT_LT(sched::admitted_past_head(at_horizon, anchor, 4018374), R_MIN);
+    EXPECT_GE(sched::admitted_past_head(at_horizon, anchor, 4018375), R_MIN);
+    // A room under the lead: the players get the room's lead, and the input still plays
+    AdmissionInput short_room = cut;
+    short_room.staging_room_us = 2750 * MS;
+    AdmissionInput short_new_run = short_room;
+    short_new_run.run = RunState::NONE;
+    EXPECT_EQ(sched::admission_limit(short_new_run, anchor, 0), 132000U);
+    short_room.head = 132000;
+    EXPECT_EQ(sched::readiness_time(short_room, anchor, R_MIN, 2000 * MS), 3028375);
+    short_room.retain_from = 47520;
+    short_room.ring_limit = 47520 + 576000;
+    EXPECT_EQ(sched::admission_limit(short_room, anchor, 4000 * MS), 179520U);
+}
+
 }  // namespace

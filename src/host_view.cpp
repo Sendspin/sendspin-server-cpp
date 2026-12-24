@@ -750,6 +750,16 @@ sched::AdmissionInput HostView::admission_input() const {
     const uint64_t used = this->byte_of(this->head_) - this->byte_of(this->retain_from_);
     const uint64_t room = this->ring_.size > used ? this->ring_.size - used : 0;
     in.ring_limit = this->head_ + (room / frame_bytes_of(this->format_));
+    // The densest format staged bounds it, so the ring holds the room whatever mix fills it
+    uint64_t byte_rate = 0;
+    for (const StagedSegment& segment : this->segments_) {
+        byte_rate = std::max(byte_rate,
+                             uint64_t{segment.format.sample_rate} * frame_bytes_of(segment.format));
+    }
+    in.staging_room_us =
+        static_cast<int64_t>(this->ring_.size * uint64_t{sched::US_PER_SECOND} / byte_rate) -
+        profile::STAGING_HISTORY_US;
+    in.retain_from = this->retain_from_;
     in.shift_index = this->shift_index_;
     in.rebase.kind = this->kind_;
     in.rebase.output_delay_max_us = this->params_.output_delay_max_us;
