@@ -27,6 +27,26 @@ uint64_t samples_in(int64_t span_us, uint32_t rate) {
     return span_us <= 0 ? 0 : static_cast<uint64_t>(floor_div(span_us * rate, US_PER_SECOND));
 }
 
+/// `G + W` while playing, within the staging room: how far ahead of now the horizon is once the
+/// ring is released up to the playhead
+int64_t horizon_ahead_us(const AdmissionInput& in) {
+    return std::min(in.group_lead_us + in.write_ahead_us, in.staging_room_us);
+}
+
+/// `H`: within the staging room from the later of now and the oldest position the ring holds
+int64_t horizon_us(const AdmissionInput& in, const Anchor& anchor, int64_t now_us) {
+    const int64_t full = now_us + in.group_lead_us + in.write_ahead_us;
+    if (in.staging_room_us >= full - now_us) {
+        return full;
+    }
+    return std::min(full, std::max(now_us, time_of(anchor, in.retain_from)) + in.staging_room_us);
+}
+
+/// `W` from a position the ring holds onward, within the staging room
+int64_t write_ahead_us(const AdmissionInput& in) {
+    return std::min(in.write_ahead_us, in.staging_room_us);
+}
+
 /// The rebase frame `k*` would trigger at now, or 0
 int64_t pending_rebase_us(const AdmissionInput& in, const Anchor& anchor, int64_t now_us) {
     if (in.run != RunState::PLAYING || !in.shift_index) {
@@ -51,9 +71,9 @@ uint64_t uncapped_limit(const AdmissionInput& in, const Anchor& anchor, int64_t 
         case RunState::PAUSED:
             return in.kind == InputKind::LIVE
                        ? in.ring_limit
-                       : in.p_pause + samples_in(in.write_ahead_us, in.head_rate);
+                       : in.p_pause + samples_in(write_ahead_us(in), in.head_rate);
         case RunState::PLAYING: {
-            const int64_t horizon = now_us + in.group_lead_us + in.write_ahead_us;
+            const int64_t horizon = horizon_us(in, anchor, now_us);
             // `t_head'`, as if rebased
             // NOLINTNEXTLINE(bugprone-unchecked-optional-access): set while playing
             const int64_t rebased_us = *head_us + pending_rebase_us(in, anchor, now_us);
@@ -65,7 +85,7 @@ uint64_t uncapped_limit(const AdmissionInput& in, const Anchor& anchor, int64_t 
     }
     // A write that begins a run or anchors a pending epoch anchors p0 at now, so it admits W
     // from p0 whatever is already staged
-    return in.p0 + samples_in(in.write_ahead_us, in.head_rate);
+    return in.p0 + samples_in(write_ahead_us(in), in.head_rate);
 }
 
 /// admission_limit() with the head's time read once
@@ -119,7 +139,7 @@ int64_t readiness_time(const AdmissionInput& in, const Anchor& anchor, uint64_t 
     }
     // The inverse of the playing limit: the first instant it admits r_min past the head
     const int64_t needed_us = ceil_div(static_cast<int64_t>(r_min) * US_PER_SECOND, in.head_rate);
-    return time_of(anchor, in.head) + needed_us - in.group_lead_us - in.write_ahead_us;
+    return time_of(anchor, in.head) + needed_us - horizon_ahead_us(in);
 }
 
 }  // namespace sendspin::server::sched

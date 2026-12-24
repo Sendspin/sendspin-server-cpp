@@ -21,6 +21,7 @@
 #include "sched/types.h"
 
 #include <cstdint>
+#include <limits>
 #include <optional>
 
 namespace sendspin::server::sched {
@@ -46,6 +47,11 @@ struct AdmissionInput {
     int64_t write_ahead_us{0};
     /// The highest position the PCM ring has room for
     uint64_t ring_limit{0};
+    /// The input time the PCM ring holds in the densest format staged, less
+    /// profile::STAGING_HISTORY_US: `G + W` is admitted within it
+    int64_t staging_room_us{std::numeric_limits<int64_t>::max()};
+    /// The oldest position the PCM ring holds
+    uint64_t retain_from{0};
     /// `k*` as the group audio thread last published it, and the parameters of the rebase it
     /// decides, for admission as if rebased; nullopt before a publish, which admits from the plain
     /// horizon
@@ -58,7 +64,10 @@ struct AdmissionInput {
 /// would trigger now had happened. A write into a pending epoch, or one that begins a run,
 /// anchors at now first, so it admits `p0 + W`. A paused buffered input is frozen at `p_pause + W`;
 /// a paused live input is bounded only by the ring. The head while draining or latched. Always
-/// within the ring; below the head when the input is past it.
+/// within the ring; below the head when the input is past it. `G + W`, and `W` alone, are cut to
+/// the staging room, from now or from a later oldest position the ring holds, so the horizon and
+/// not the ring bounds a playing input: the ring frees only as core releases what played, which no
+/// write would then prompt.
 uint64_t admission_limit(const AdmissionInput& in, const Anchor& anchor, int64_t now_us);
 
 /// @brief The samples admitted past the head: `P_max - head`, or 0 below it

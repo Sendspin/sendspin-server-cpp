@@ -808,25 +808,25 @@ void run_segments_seed(uint64_t seed) {
     Pipelines p(formats.front(), 10000000);
     std::vector<Bytes> written;
     uint64_t head = 0;
-    // No job runs before the drain, so every segment stays staged: the ring holds STAGING_RING_US
-    // of the largest format so far (it grows within a run), and a segment is cut to the room left,
-    // which only the embedded profile's ring comes to
-    uint64_t ring_bytes = 0;
-    uint64_t staged_bytes = 0;
-    const int64_t segments = uniform(1, 8);
-    for (int64_t j = 0; j < segments; ++j) {
-        if (j > 0) {
-            formats.push_back(random_input());
-            ASSERT_TRUE(p.view->set_format(formats.back()));
+    // No job runs before the drain, so every segment stays staged: a segment is cut to the staging
+    // room left, and the input ends where none is, which only the embedded profile's ring comes to
+    constexpr int64_t ROOM_US =
+        sendspin::server::STAGING_RING_US - sendspin::server::profile::STAGING_HISTORY_US;
+    int64_t staged_us = 0;
+    const int64_t most = uniform(1, 8);
+    for (int64_t j = 0; j < most; ++j) {
+        const InputFormat format = j > 0 ? random_input() : formats.front();
+        const int64_t room = (ROOM_US - staged_us) * format.sample_rate / 1000000;
+        if (room <= 0) {
+            break;
         }
-        const size_t bytes = size_t{formats.back().channels} * 2;
-        ring_bytes = std::max<uint64_t>(
-            ring_bytes,
-            (formats.back().sample_rate * sendspin::server::STAGING_RING_US / 1000000) * bytes);
-        const uint64_t room = (ring_bytes - staged_bytes) / bytes;
-        ASSERT_GT(room, 0U);
-        const uint64_t length = std::min(static_cast<uint64_t>(uniform(1, 30000)), room);
-        staged_bytes += length * bytes;
+        if (j > 0) {
+            formats.push_back(format);
+            ASSERT_TRUE(p.view->set_format(format));
+        }
+        const size_t bytes = size_t{format.channels} * 2;
+        const auto length = static_cast<uint64_t>(std::min(uniform(1, 30000), room));
+        staged_us += sched::ceil_div(static_cast<int64_t>(length) * 1000000, format.sample_rate);
         const Tone tone(formats.back().sample_rate, formats.back().channels, length, head);
         written.push_back(tone.pcm);
         for (uint64_t at = 0; at < length;) {
@@ -836,6 +836,7 @@ void run_segments_seed(uint64_t seed) {
         }
         head += length;
     }
+    const auto segments = static_cast<int64_t>(formats.size());
     // Shifts at increasing random cells, and the last instance requested from a random cell, of
     // the epoch the first write anchored
     const sendspin::server::JobView view = job_view_of(*p.view);
